@@ -1,0 +1,126 @@
+const express = require('express');
+const sqlite3 = require('sqlite3').verbose();
+const bodyParser = require('body-parser');
+const cors = require('cors');
+const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+
+const app = express();
+app.use(bodyParser.json());
+app.use(cors());
+
+const SECRET = "mon_secret_super_secure"; // à remplacer par variable d'environnement
+
+// SQLite fichier permanent
+const db = new sqlite3.Database('./database.sqlite');
+
+// Création des tables si elles n'existent pas
+db.serialize(() => {
+  db.run(`CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE,
+    password TEXT,
+    role TEXT
+  )`);
+
+  db.run(`CREATE TABLE IF NOT EXISTS patients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nom TEXT,
+    prenom TEXT,
+    age INTEGER,
+    sexe TEXT,
+    antecedents TEXT
+  )`);
+
+  db.run(`CREATE TABLE IF NOT EXISTS prescriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    patient_id INTEGER,
+    medicament TEXT,
+    posologie TEXT,
+    date TEXT,
+    FOREIGN KEY(patient_id) REFERENCES patients(id)
+  )`);
+
+  db.run(`CREATE TABLE IF NOT EXISTS hospitalisations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    patient_id INTEGER,
+    service TEXT,
+    date_entree TEXT,
+    date_sortie TEXT,
+    FOREIGN KEY(patient_id) REFERENCES patients(id)
+  )`);
+});
+
+// Middleware auth
+const auth = (req, res, next) => {
+  const token = req.headers['authorization'];
+  if(!token) return res.status(401).json({ error: "Token manquant" });
+  jwt.verify(token, SECRET, (err, decoded) => {
+    if(err) return res.status(401).json({ error: "Token invalide" });
+    req.user = decoded;
+    next();
+  });
+};
+
+// Routes utilisateurs
+app.post('/register', async (req, res) => {
+  const { username, password, role } = req.body;
+  const hashed = await bcrypt.hash(password, 10);
+  db.run("INSERT INTO users (username, password, role) VALUES (?, ?, ?)", [username, hashed, role],
+    function(err) {
+      if(err) return res.status(500).json(err);
+      res.json({ id: this.lastID });
+    });
+});
+
+app.post('/login', (req, res) => {
+  const { username, password } = req.body;
+  db.get("SELECT * FROM users WHERE username = ?", [username], async (err, user) => {
+    if(!user) return res.status(400).json({ error: "Utilisateur non trouvé" });
+    const valid = await bcrypt.compare(password, user.password);
+    if(!valid) return res.status(400).json({ error: "Mot de passe incorrect" });
+    const token = jwt.sign({ id: user.id, role: user.role }, SECRET, { expiresIn: '8h' });
+    res.json({ token });
+  });
+});
+
+// Routes Patients
+app.get('/patients', auth, (req, res) => db.all("SELECT * FROM patients", [], (err, rows) => res.json(rows)));
+
+app.post('/patients', auth, (req, res) => {
+  const { nom, prenom, age, sexe, antecedents } = req.body;
+  db.run("INSERT INTO patients (nom, prenom, age, sexe, antecedents) VALUES (?, ?, ?, ?, ?)",
+    [nom, prenom, age, sexe, antecedents],
+    function(err) {
+      if(err) return res.status(500).json(err);
+      res.json({ id: this.lastID });
+    });
+});
+
+// Routes Prescriptions
+app.get('/prescriptions/:patient_id', auth, (req, res) => db.all("SELECT * FROM prescriptions WHERE patient_id = ?", [req.params.patient_id], (err, rows) => res.json(rows)));
+
+app.post('/prescriptions', auth, (req, res) => {
+  const { patient_id, medicament, posologie, date } = req.body;
+  db.run("INSERT INTO prescriptions (patient_id, medicament, posologie, date) VALUES (?, ?, ?, ?)",
+    [patient_id, medicament, posologie, date],
+    function(err) {
+      if(err) return res.status(500).json(err);
+      res.json({ id: this.lastID });
+    });
+});
+
+// Routes Hospitalisations
+app.get('/hospitalisations/:patient_id', auth, (req, res) => db.all("SELECT * FROM hospitalisations WHERE patient_id = ?", [req.params.patient_id], (err, rows) => res.json(rows)));
+
+app.post('/hospitalisations', auth, (req, res) => {
+  const { patient_id, service, date_entree, date_sortie } = req.body;
+  db.run("INSERT INTO hospitalisations (patient_id, service, date_entree, date_sortie) VALUES (?, ?, ?, ?)",
+    [patient_id, service, date_entree, date_sortie],
+    function(err) {
+      if(err) return res.status(500).json(err);
+      res.json({ id: this.lastID });
+    });
+});
+
+app.listen(5000, () => console.log("Server running on port 5000"));
